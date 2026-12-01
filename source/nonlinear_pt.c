@@ -22,21 +22,12 @@
 #define _GNU_SOURCE
 #include "nonlinear_pt.h"
 #include "fft.h"
-#include <time.h>
 #include <omp.h>
 
 /* OpenBLAS thread control — allows setting BLAS to single-threaded
  * so we can run many independent BLAS calls in parallel via OpenMP */
 extern void openblas_set_num_threads(int num_threads);
 extern int openblas_get_num_threads(void);
-
-#define TIMER_DECL(name) double _t_##name = 0.; struct timespec _ts0_##name, _ts1_##name
-#define TIMER_START(name) clock_gettime(CLOCK_MONOTONIC, &_ts0_##name)
-#define TIMER_ADD(name) do { \
-    clock_gettime(CLOCK_MONOTONIC, &_ts1_##name); \
-    _t_##name += (_ts1_##name.tv_sec - _ts0_##name.tv_sec) \
-               + 1e-9 * (_ts1_##name.tv_nsec - _ts0_##name.tv_nsec); \
-} while (0)
 
 /* === K-GRID CONSTRUCTION === */
 
@@ -2327,9 +2318,7 @@ static void assemble_P12(int nk, const double *k, const double *f,
     do                                                                                  \
     {                                                                                   \
         double *f13_tmp = malloc(Nmax * sizeof(double));                                \
-        TIMER_START(blas);                                                               \
         batch_dot_product(Np1, Nmax, Xr, Xi, M13_matrix, f13_tmp, dot_mr_ws, dot_mi_ws);                      \
-        TIMER_ADD(blas);                                                                 \
         for (int j = 0; j < Nmax; j++)                                                  \
             P13UV_##suffix[j] = uv_formula;                                             \
         assemble_P13(Nmax, kdisc, f13_tmp, Pbin, P13UV_##suffix, cutoff, P13_##suffix); \
@@ -2343,10 +2332,8 @@ static void assemble_P12(int nk, const double *k, const double *f,
     do                                                             \
     {                                                              \
         double *f22_tmp = malloc(Nmax * sizeof(double));           \
-        TIMER_START(blas);                                          \
         batch_quadratic_form(Np1, Nmax, M22_matrix, Xr, Xi,        \
                              f22_tmp, Mr_ws, Mi_ws, Y1_ws, Y2_ws); \
-        TIMER_ADD(blas);                                            \
         assemble_P22(Nmax, kdisc, f22_tmp, cutoff, P22_##suffix);  \
         free(f22_tmp);                                             \
     } while (0)
@@ -2362,11 +2349,9 @@ static void assemble_P12(int nk, const double *k, const double *f,
         if (has_fNL)                                              \
         {                                                                   \
             double *f12_tmp = malloc(Nmax * sizeof(double));                \
-            TIMER_START(blas);                                               \
             batch_quadratic_form(Np1, Nmax, M12_matrix,                     \
                                  Xr_transfer, Xi_transfer,                  \
                                  f12_tmp, Mr_ws, Mi_ws, Y1_ws, Y2_ws);     \
-            TIMER_ADD(blas);                                                 \
             assemble_P12(Nmax, kdisc, f12_tmp, Tbin, cutoff, P12_##suffix); \
             free(f12_tmp);                                                  \
         }                                                                   \
@@ -2629,21 +2614,15 @@ static void assemble_P12(int nk, const double *k, const double *f,
         double *Xr_t_, *Xi_t_;                                                 \
         class_alloc(Xr_t_, Np1 * Nmax * sizeof(double), pnlpt->error_message); \
         class_alloc(Xi_t_, Np1 * Nmax * sizeof(double), pnlpt->error_message); \
-        TIMER_START(buildx);                                                    \
         build_X_from_tables(Nmax, Np1, cmsym_t, kb_t_cache,                    \
                             sc_c_tab, sc_s_tab, Xr_t_, Xi_t_);                \
-        TIMER_ADD(buildx);                                                      \
         double *f12_t_ = malloc(Nmax * sizeof(double));                        \
-        TIMER_START(blas);                                                      \
         batch_quadratic_form(Np1, Nmax, M12_base, Xr_t_, Xi_t_,               \
                              f12_t_, Mr_ws, Mi_ws, Y1_ws, Y2_ws);             \
-        TIMER_ADD(blas);                                                        \
         for (int j_ = 0; j_ < Nmax; j_++)                                     \
             P12_out[j_] = Tbin[j_] * kdisc[j_] * kdisc[j_] * kdisc[j_] * f12_t_[j_]; \
-        TIMER_START(blas);                                                      \
         batch_quadratic_form(Np1, Nmax, M12_ortho, Xr_t_, Xi_t_,              \
                              f12_t_, Mr_ws, Mi_ws, Y1_ws, Y2_ws);             \
-        TIMER_ADD(blas);                                                        \
         for (int j_ = 0; j_ < Nmax; j_++)                                     \
             P12_out_ortho[j_] = Tbin[j_] * kdisc[j_] * kdisc[j_] * kdisc[j_] * f12_t_[j_]; \
         free(f12_t_); free(Xr_t_); free(Xi_t_);                               \
@@ -2658,10 +2637,8 @@ static void assemble_P12(int nk, const double *k, const double *f,
 /* Compute P22 from bias matrix and apply k^3 scaling.
  * f22_tmp and Xr2/Xi2 must already be in scope. */
 #define ASSEMBLE_P22_BIAS(M22_mat, P22_out)                                    \
-    TIMER_START(blas);                                                          \
     batch_quadratic_form(Np1, Nmax, M22_mat, Xr2, Xi2,                        \
                          f22_tmp, Mr_ws, Mi_ws, Y1_ws, Y2_ws);                \
-    TIMER_ADD(blas);                                                            \
     for (int j_ = 0; j_ < Nmax; j_++)                                         \
         P22_out[j_] = kdisc[j_] * kdisc[j_] * kdisc[j_] * f22_tmp[j_]
 
@@ -3251,12 +3228,6 @@ int nonlinear_pt_loop(
     int last_index = 0;
     int last_index2 = 0;
 
-    TIMER_DECL(blas); TIMER_DECL(fft); TIMER_DECL(buildx);
-    TIMER_DECL(ap_spline); TIMER_DECL(rsd_ap); TIMER_DECL(bias_ap);
-    TIMER_DECL(spline_out); TIMER_DECL(m22fill);
-    TIMER_DECL(alloc); TIMER_DECL(ir); TIMER_DECL(macro);
-    struct timespec _ts_total0, _ts_total1;
-    clock_gettime(CLOCK_MONOTONIC, &_ts_total0);
 
     class_alloc(pvecback, pba->bg_size * sizeof(double), pnlpt->error_message);
 
@@ -3362,14 +3333,12 @@ int nonlinear_pt_loop(
 
     if (pnlpt->irres == irres_yes) {
         irindex = 1;
-        TIMER_START(ir);
         class_call(nonlinear_pt_ir_resummation(
                        pnlpt, pba, ppm, pth, Nmax,
                        lnk_l, lnpk_l, myddlnpk, kdisc, Pdisc, PPRIMdisc,
                        Pnw, Pw, Pbin, Ptree, Tnw, Tw, Tbin,
                        &SigmaBAO, &deltaSigmaBAO),
                    pnlpt->error_message, pnlpt->error_message);
-        TIMER_ADD(ir);
     } /* End of IR resummation conditional expression */
 
     else
@@ -3426,12 +3395,10 @@ int nonlinear_pt_loop(
     int stepsize = 1;
 
     /* --- FFT of P_L(k) and T(k) to get FFTLog coefficients c_m --- */
-    TIMER_START(fft);
     double complex *cmsym;
     FFT_TO_CMSYM(Pbin, b, etam, cmsym);
     double complex *cmsym_transfer;
     FFT_TO_CMSYM(Tbin, b_transfer, etam_transfer, cmsym_transfer);
-    TIMER_ADD(fft);
 
 
     /* Load precomputed PT kernel matrices into complex arrays */
@@ -3571,18 +3538,14 @@ int nonlinear_pt_loop(
     precompute_sincos_table(Nmax, Np1, etam, lnk_cache, sc_cos, sc_sin);
     precompute_sincos_table(Nmax, Np1, etam_transfer, lnk_cache, sc_cos_t, sc_sin_t);
 
-    TIMER_START(buildx);
     /* Build X matrices for the primary FFTLog basis (matter) */
     build_X_from_tables(Nmax, Np1, cmsym, kb_cache, sc_cos, sc_sin, Xr, Xi);
     build_X_from_tables(Nmax, Np1, cmsym_transfer, kb_transfer_cache, sc_cos_t, sc_sin_t, Xr_transfer, Xi_transfer);
-    TIMER_ADD(buildx);
 
     /* Compute basic P13 using batch dot product */
     {
         double *f13_real = malloc(Nmax * sizeof(double));
-        TIMER_START(blas);
         batch_dot_product(Np1, Nmax, Xr, Xi, pnlpt->M13_oneline_complex, f13_real, dot_mr_ws, dot_mi_ws);
-        TIMER_ADD(blas);
         for (index_j = 0; index_j < Nmax; index_j++) {
             P13UV[index_j] = -61. * Pbin[index_j] * kdisc[index_j] * kdisc[index_j] * sigmav / 105.;
             { double kc_ = kdisc[index_j] / cutoff; double kc2_ = kc_ * kc_; double kc6_ = kc2_ * kc2_ * kc2_;
@@ -3595,9 +3558,7 @@ int nonlinear_pt_loop(
     /* Compute basic P22 using batch quadratic form */
     {
         double *f22_real = malloc(Nmax * sizeof(double));
-        TIMER_START(blas);
         batch_quadratic_form(Np1, Nmax, pnlpt->M22_oneline_complex, Xr, Xi, f22_real, Mr_ws, Mi_ws, Y1_ws, Y2_ws);
-        TIMER_ADD(blas);
         for (index_j = 0; index_j < Nmax; index_j++) {
             P22[index_j] = kdisc[index_j] * kdisc[index_j] * kdisc[index_j] * f22_real[index_j] * exp(-pow(kdisc[index_j] / cutoff, 6.));
             P1loop[index_j] = P13[index_j] + P22[index_j];
@@ -3607,16 +3568,12 @@ int nonlinear_pt_loop(
 
     if (has_fNL) {
         double *f12_real = malloc(Nmax * sizeof(double));
-        TIMER_START(blas);
         batch_quadratic_form(Np1, Nmax, pnlpt->M12_oneline_complex, Xr_transfer, Xi_transfer, f12_real, Mr_ws, Mi_ws, Y1_ws, Y2_ws);
-        TIMER_ADD(blas);
         for (index_j = 0; index_j < Nmax; index_j++) {
             P12_fNL[index_j] = Tbin[index_j] * kdisc[index_j] * kdisc[index_j] * kdisc[index_j] * f12_real[index_j] * exp(-pow(kdisc[index_j] / cutoff, 6.));
         }
 
-        TIMER_START(blas);
         batch_quadratic_form(Np1, Nmax, pnlpt->M12_oneline_complex_ortho, Xr_transfer, Xi_transfer, f12_real, Mr_ws, Mi_ws, Y1_ws, Y2_ws);
-        TIMER_ADD(blas);
         for (index_j = 0; index_j < Nmax; index_j++) {
             P12_fNL_ortho[index_j] = Tbin[index_j] * kdisc[index_j] * kdisc[index_j] * kdisc[index_j] * f12_real[index_j] * exp(-pow(kdisc[index_j] / cutoff, 6.));
         }
@@ -3771,7 +3728,6 @@ int nonlinear_pt_loop(
              * powers of f here. */
 
             /* === FUSED M22 FILL: all 9 multipole M22 arrays + M12 fNL arrays filled in a single pass === */
-            TIMER_START(m22fill);
             {
                 int _N = Nmax + 1;
                 double f2 = f * f, f3 = f2 * f, f4 = f3 * f;
@@ -3878,7 +3834,6 @@ int nonlinear_pt_loop(
                     }
                 }
             }
-            TIMER_ADD(m22fill);
 
             /* === FUSED M13 FILL: all 8 M13 multipole arrays filled in a single pass === */
             for (index_i = 0; index_i < Nmax + 1; index_i++) {
@@ -3945,7 +3900,6 @@ int nonlinear_pt_loop(
                     P12_2_vd_ortho, P12_2_dd_ortho, P12_4_vv_ortho, P12_4_vd_ortho,
                     NULL};
 
-                TIMER_START(blas);
                 #pragma omp parallel for schedule(dynamic)
                 for (int _i = 0; _i < 9; _i++) {
                     int _tid = omp_get_thread_num();
@@ -3967,7 +3921,6 @@ int nonlinear_pt_loop(
                     }
                     free(_f22);
                 }
-                TIMER_ADD(blas);
             }
 
             /* === Assembly loops (cheap, sequential) === */
@@ -4003,13 +3956,11 @@ int nonlinear_pt_loop(
             /* Computing FFT for wiggly and non-wiggly parts */
 
             /* FFTLog decomposition of NW and wiggle spectra */
-            TIMER_START(fft);
             double complex *cmsym_nw, *cmsym_nw_transfer, *cmsym_w, *cmsym_w_transfer;
             FFT_TO_CMSYM(Pnw, b, etam, cmsym_nw);
             FFT_TO_CMSYM(Tnw, b_transfer, etam_transfer, cmsym_nw_transfer);
             FFT_TO_CMSYM(Pw, b, etam, cmsym_w);
             FFT_TO_CMSYM(Tw, b_transfer, etam_transfer, cmsym_w_transfer);
-            TIMER_ADD(fft);
 
             /* --- IR resummation: NW and wiggle one-loop integrals ---
              *
@@ -4056,7 +4007,6 @@ int nonlinear_pt_loop(
 
             /* M22/M12 kernel fill: parallelize over outer index of triangular loop.
              * count = l*(Nmax+1) - l*(l-1)/2 + (i - l) for (l, i) with i >= l. */
-            TIMER_START(m22fill);
             {
                 int _N = Nmax + 1;
                 #pragma omp parallel for schedule(static)
@@ -4099,7 +4049,6 @@ int nonlinear_pt_loop(
                     }
                 }
             }
-            TIMER_ADD(m22fill);
 
             for (index_i = 0; index_i < Nmax + 1; index_i++) {
                 nu1 = -0.5 * etam[index_i];
@@ -4116,9 +4065,7 @@ int nonlinear_pt_loop(
             double *Xr_nw, *Xi_nw;
             class_alloc(Xr_nw, Np1 * Nmax * sizeof(double), pnlpt->error_message);
             class_alloc(Xi_nw, Np1 * Nmax * sizeof(double), pnlpt->error_message);
-            TIMER_START(buildx);
             build_X_from_tables(Nmax, Np1, cmsym_nw, kb_cache, sc_cos, sc_sin, Xr_nw, Xi_nw);
-            TIMER_ADD(buildx);
 
             /* P13 NW components: batch_dot_product + UV formula + assemble (parallel) */
             {
@@ -4154,9 +4101,7 @@ int nonlinear_pt_loop(
             if (has_fNL) {
                 class_alloc(Xr_nw_transfer, Np1 * Nmax * sizeof(double), pnlpt->error_message);
                 class_alloc(Xi_nw_transfer, Np1 * Nmax * sizeof(double), pnlpt->error_message);
-                TIMER_START(buildx);
                 build_X_from_tables(Nmax, Np1, cmsym_nw_transfer, kb_transfer_cache, sc_cos_t, sc_sin_t, Xr_nw_transfer, Xi_nw_transfer);
-                TIMER_ADD(buildx);
             }
 
             /* Compute all P22 and P12 NW components in parallel.
@@ -4241,9 +4186,7 @@ int nonlinear_pt_loop(
             double *Xr_w, *Xi_w;
             class_alloc(Xr_w, Np1 * Nmax * sizeof(double), pnlpt->error_message);
             class_alloc(Xi_w, Np1 * Nmax * sizeof(double), pnlpt->error_message);
-            TIMER_START(buildx);
             build_X_from_tables(Nmax, Np1, cmsym_w, kb_cache, sc_cos, sc_sin, Xr_w, Xi_w);
-            TIMER_ADD(buildx);
 
             /* Compute P13 wiggle components in parallel */
             {
@@ -4278,9 +4221,7 @@ int nonlinear_pt_loop(
             if (has_fNL) {
                 class_alloc(Xr_w_transfer, Np1 * Nmax * sizeof(double), pnlpt->error_message);
                 class_alloc(Xi_w_transfer, Np1 * Nmax * sizeof(double), pnlpt->error_message);
-                TIMER_START(buildx);
                 build_X_from_tables(Nmax, Np1, cmsym_w_transfer, kb_transfer_cache, sc_cos_t, sc_sin_t, Xr_w_transfer, Xi_w_transfer);
-                TIMER_ADD(buildx);
                 class_alloc(Xr_2w_transfer, Np1 * Nmax * sizeof(double), pnlpt->error_message);
                 class_alloc(Xi_2w_transfer, Np1 * Nmax * sizeof(double), pnlpt->error_message);
                 for (int k = 0; k < Np1 * Nmax; k++) {
@@ -4356,7 +4297,6 @@ int nonlinear_pt_loop(
             }
 
             /* AP spline setup for all NW/wiggle components */
-            TIMER_START(ap_spline);
             AP_SPLINE_SETUP(P13_mu4_vv);
             AP_SPLINE_SETUP(P22_mu4_vv);
             AP_SPLINE_SETUP(P22_mu4_vv_w);
@@ -4411,7 +4351,6 @@ int nonlinear_pt_loop(
             AP_SPLINE_SETUP(P12_mu4_vv_w_ortho);
             AP_SPLINE_SETUP(P12_mu4_vd_w_ortho);
             AP_SPLINE_SETUP(P12_mu6_vv_w_ortho);
-            TIMER_ADD(ap_spline);
 
             /* Numerical integration over mu */
 
@@ -4465,7 +4404,6 @@ int nonlinear_pt_loop(
             };
             for (int zi_ = 0; zi_ < 39; zi_++) memset(_z[zi_], 0, sizeof(double) * Nmax); }
 
-            TIMER_START(rsd_ap);
             /* Precompute AP constants outside loops */
             double ap_inv_Dr2_ = 1. / (Dratio * Dratio);
             double ap_hr2_minus_inv_Dr2_ = hratio * hratio - ap_inv_Dr2_;
@@ -4649,7 +4587,6 @@ int nonlinear_pt_loop(
                     P12[index_j] += P1 * LegendreP2 * 2.5;
                 }
             }
-            TIMER_ADD(rsd_ap);
 
             { void *_f[] = {
                 dd_P13_mu4_vv, dd_P22_mu4_vv, dd_P22_mu4_vv_w, dd_P13_mu4_vv_w,
@@ -4699,7 +4636,6 @@ int nonlinear_pt_loop(
 
         /* Constructing the final output spectra */
 
-        TIMER_START(spline_out);
         SPLINE_INTERP_OUTPUT_T(P1loop_0_vv, pk_l_0_vv, kminnew, kmaxnew,
                              out_tmp_ + large_for_logs_big,
                              -1. * exp(lnpk_l[index_k] + 2. * lnk_l[index_k]) * sigmav * (f * f * (441. + 566. * f + 175. * f * f) / 1225.) + large_for_logs_big, 0);
@@ -4805,7 +4741,6 @@ int nonlinear_pt_loop(
         SPLINE_INTERP_OUTPUT_T(Ptree_4_vv, pk_Tree_4_vv, kminnew, kmaxnew,
                              out_tmp_ + large_for_logs_big,
                              exp(lnpk_l[index_k]) * 8. * f * f / 35. + large_for_logs_big, 1);
-        TIMER_ADD(spline_out);
         free(Ptree_2_dd);
         free(Ptree_4_vd);
 
@@ -4880,12 +4815,10 @@ int nonlinear_pt_loop(
         precompute_sincos_table(Nmax, Np1, etam2_transfer, lnk_cache, sc_cos2_t, sc_sin2_t);
 
         /* FFTLog decomposition with bias exponents */
-        TIMER_START(fft);
         double complex *cmsym2;
         FFT_TO_CMSYM(Pbin, b2, etam2, cmsym2);
         double complex *cmsym2_transfer;
         FFT_TO_CMSYM(Tbin, b2_transfer, etam2_transfer, cmsym2_transfer);
-        TIMER_ADD(fft);
 
         /* ================================================================== */
         /* === BIAS OPERATOR LOOP INTEGRALS === */
@@ -4926,16 +4859,12 @@ int nonlinear_pt_loop(
         double *Xr2_bias, *Xi2_bias;
         class_alloc(Xr2_bias, Np1 * Nmax * sizeof(double), pnlpt->error_message);
         class_alloc(Xi2_bias, Np1 * Nmax * sizeof(double), pnlpt->error_message);
-        TIMER_START(buildx);
         build_X_from_tables(Nmax, Np1, cmsym2, kb2_cache, sc_cos2, sc_sin2, Xr2_bias, Xi2_bias);
-        TIMER_ADD(buildx);
 
         /* Compute Id2d2 using batch quadratic form */
         {
             double *f22_Id2d2_real = malloc(Nmax * sizeof(double));
-            TIMER_START(blas);
             batch_quadratic_form(Np1, Nmax, pnlpt->M22basic_oneline_complex, Xr2_bias, Xi2_bias, f22_Id2d2_real, Mr_ws, Mi_ws, Y1_ws, Y2_ws);
-            TIMER_ADD(blas);
             for (index_j = 0; index_j < Nmax; index_j++) {
                 f22_Id2d2[index_j] = 2. * f22_Id2d2_real[index_j];
                 P_Id2d2[index_j] = fabs(kdisc[index_j] * kdisc[index_j] * kdisc[index_j] * f22_Id2d2[index_j] - kdisc[0] * kdisc[0] * kdisc[0] * 2. * f22_Id2d2_real[0] + epsilon_for_logs);
@@ -4945,7 +4874,6 @@ int nonlinear_pt_loop(
 
         /*  Having eta2 we compute the rest of the PT matrices */
 
-        TIMER_START(m22fill);
         {
             int _N = Nmax + 1;
             #pragma omp parallel for schedule(static)
@@ -4973,7 +4901,6 @@ int nonlinear_pt_loop(
                 }
             }
         }
-        TIMER_ADD(m22fill);
 
         /* --- fNL contributions: P12 integrals for delta^2 bias --- */
         double *P_fNLd2 = calloc(Nmax, sizeof(double));
@@ -4984,16 +4911,12 @@ int nonlinear_pt_loop(
         class_alloc(Xr2_transfer, Np1 * Nmax * sizeof(double), pnlpt->error_message);
         class_alloc(Xi2_transfer, Np1 * Nmax * sizeof(double), pnlpt->error_message);
         if (has_fNL) {
-            TIMER_START(buildx);
             build_X_from_tables(Nmax, Np1, cmsym2_transfer, kb2_transfer_cache, sc_cos2_t, sc_sin2_t, Xr2_transfer, Xi2_transfer);
-            TIMER_ADD(buildx);
         }
 
         if (has_fNL) {
-            TIMER_START(blas);
             COMPUTE_FNL_P12_PAIR(pnlpt->M_fNLd2, pnlpt->M_fNLd2_ortho,
                                  Xr2_transfer, Xi2_transfer, P_fNLd2, P_fNLd2_ortho);
-            TIMER_ADD(blas);
         }
 
         /* fNL contribution from G2 bias */
@@ -5001,24 +4924,17 @@ int nonlinear_pt_loop(
         double *P_fNLG2_ortho = calloc(Nmax, sizeof(double));
 
         if (has_fNL) {
-            TIMER_START(blas);
             COMPUTE_FNL_P12_PAIR(pnlpt->M_fNLG2, pnlpt->M_fNLG2_ortho,
                                  Xr_transfer, Xi_transfer, P_fNLG2, P_fNLG2_ortho);
-            TIMER_ADD(blas);
         }
 
         /* Tidal field P22 integrals: I[d2], I[G2] */
         double *P_Id2 = malloc(Nmax * sizeof(double));
-        TIMER_START(blas);
         TIDAL_P22(pnlpt->M_Id2, Xr2_bias, Xi2_bias, P_Id2, IDENTITY);
-        TIMER_ADD(blas);
 
         double *P_IG2 = malloc(Nmax * sizeof(double));
-        TIMER_START(blas);
         TIDAL_P22(pnlpt->M_IG2, Xr2_bias, Xi2_bias, P_IG2, fabs);
-        TIMER_ADD(blas);
 
-        TIMER_START(spline_out);
         if (has_fNL) { /* fNL bias contributions */
             double *_fnl_in[] = {P_fNLd2, P_fNLd2_ortho, P_fNLG2, P_fNLG2_ortho};
             double *_fnl_out[] = {pk_fNLd2, pk_fNLd2_ortho, pk_fNLG2, pk_fNLG2_ortho};
@@ -5041,18 +4957,13 @@ int nonlinear_pt_loop(
         SPLINE_INTERP_OUTPUT(P_IG2, pk_IG2, kmin, kmax,
                              out_tmp_ + large_for_logs_small,
                              epsilon_for_logs + large_for_logs_small, 1);
-        TIMER_ADD(spline_out);
 
         /* Tidal field P22 integrals: I[d2 G2], I[G2 G2] */
         double *P_Id2G2 = malloc(Nmax * sizeof(double));
-        TIMER_START(blas);
         TIDAL_P22(pnlpt->M_Id2G2, Xr2_bias, Xi2_bias, P_Id2G2, fabs);
-        TIMER_ADD(blas);
 
         double *P_IG2G2 = malloc(Nmax * sizeof(double));
-        TIMER_START(blas);
         TIDAL_P22(pnlpt->M_IG2G2, Xr2_bias, Xi2_bias, P_IG2G2, fabs);
-        TIMER_ADD(blas);
 
         /* --- I[F2 G2] (non-local bias from gravity-tidal coupling) --- */
 
@@ -5062,15 +4973,11 @@ int nonlinear_pt_loop(
         double *Xr2, *Xi2;
         class_alloc(Xr2, Np1 * Nmax * sizeof(double), pnlpt->error_message);
         class_alloc(Xi2, Np1 * Nmax * sizeof(double), pnlpt->error_message);
-        TIMER_START(buildx);
         build_X_from_tables(Nmax, Np1, cmsym2, kb2_cache, sc_cos2, sc_sin2, Xr2, Xi2);
-        TIMER_ADD(buildx);
 
         /* Compute P_IFG2 using batch operations */
         double *f13_IFG2_tmp = malloc(Nmax * sizeof(double));
-        TIMER_START(blas);
         batch_dot_product(Np1, Nmax, Xr2, Xi2, pnlpt->IFG2_oneline_complex, f13_IFG2_tmp, dot_mr_ws, dot_mi_ws);
-        TIMER_ADD(blas);
         for (int j = 0; j < Nmax; j++) {
             P_IFG2[j] = fabs(kdisc[j] * kdisc[j] * kdisc[j] * f13_IFG2_tmp[j] * Pbin[j]);
         }
@@ -5080,11 +4987,9 @@ int nonlinear_pt_loop(
 
         /* Note: P_IFG2 is NOT freed here (do_free=0) because the RSD+AP
          * bias section uses it later for AP spline setup via memcpy. */
-        TIMER_START(spline_out);
         SPLINE_INTERP_OUTPUT(P_IFG2, pk_IFG2, kmin, kmax,
                              out_tmp_ + large_for_logs_small,
                              epsilon_for_logs + large_for_logs_small, 0);
-        TIMER_ADD(spline_out);
 
         /* --- fNL bias operator integrals in RSD --- */
         if (pnlpt->rsd == rsd_yes) {
@@ -5130,13 +5035,10 @@ int nonlinear_pt_loop(
             double *Xr2, *Xi2;
             class_alloc(Xr2, Np1 * Nmax * sizeof(double), pnlpt->error_message);
             class_alloc(Xi2, Np1 * Nmax * sizeof(double), pnlpt->error_message);
-            TIMER_START(buildx);
             build_X_from_tables(Nmax, Np1, cmsym2, kb2_cache, sc_cos2, sc_sin2, Xr2, Xi2);
-            TIMER_ADD(buildx);
             double *f22_tmp = malloc(Nmax * sizeof(double));
 
             /* Monopole (ell=0) M22 bias corrections */
-            TIMER_START(m22fill);
             FILL_M22_BIAS(pnlpt->M22_0_b1b2_oneline_complex,
                 (-3. + 2. * nu1 + 2. * nu2) * (-12. + 7. * (3. + f) * nu1 + 7. * (3. + f) * nu2) / (42. * nu1 * nu2), P_0_b1b2);
             FILL_M22_BIAS(pnlpt->M22_0_b2_oneline_complex,
@@ -5145,7 +5047,6 @@ int nonlinear_pt_loop(
                 (-3. + 2. * nu1 + 2. * nu2) * (-1. + 2. * nu1 + 2. * nu2) * (7. * f * (2. + nu1 + nu2) + 3. * (6. + 7. * nu1 + 7. * nu2)) / (42. * nu1 * (1. + nu1) * nu2 * (1. + nu2)), P_0_b1bG2);
             FILL_M22_BIAS(pnlpt->M22_0_bG2_oneline_complex,
                 (-3. + 2. * nu1 + 2. * nu2) * (-1. + 2. * nu1 + 2. * nu2) * (-10. * f + 7. * f * (5. * (nu1 + nu2) + f * (-2. + 3. * nu1 + 3. * nu2))) / (210. * nu1 * (1. + nu1) * nu2 * (1. + nu2)), P_0_bG2);
-            TIMER_ADD(m22fill);
 
             /* Quadrupole (ell=2) fNL P12 bias contributions */
             double *P12_2_b2 = malloc(Nmax * sizeof(double));
@@ -5160,7 +5061,6 @@ int nonlinear_pt_loop(
                 P12_2_bG2, P12_2_bG2_ortho, cmsym_transfer, kb_transfer_cache, sc_cos_t, sc_sin_t);
 
             /* Quadrupole (ell=2) M22 bias corrections */
-            TIMER_START(m22fill);
             FILL_M22_BIAS(pnlpt->M22_2_b1b2_oneline_complex,
                 (-3. + 2. * nu1 + 2. * nu2) * f * (nu1 + nu2) / (3. * nu1 * nu2), P_2_b1b2);
             FILL_M22_BIAS(pnlpt->M22_2_b2_oneline_complex,
@@ -5170,15 +5070,12 @@ int nonlinear_pt_loop(
 
             FILL_M22_BIAS(pnlpt->M22_2_bG2_oneline_complex,
                 (-3. + 2. * nu1 + 2. * nu2) * (-1. + 2. * nu1 + 2. * nu2) * f * (-2. - f + 7. * (nu1 + nu2) + 6. * f * (nu1 + nu2)) / (21. * nu1 * (1. + nu1) * nu2 * (1. + nu2)), P_2_bG2);
-            TIMER_ADD(m22fill);
 
             /* Hexadecapole (ell=4) M22 bias corrections */
-            TIMER_START(m22fill);
             FILL_M22_BIAS(pnlpt->M22_4_b2_oneline_complex,
                 (-3. + 2. * nu1 + 2. * nu2) * (-1. + 2. * nu1 + 2. * nu2) * 2. * f * f / (35. * nu1 * nu2), P_4_b2);
             FILL_M22_BIAS(pnlpt->M22_4_bG2_oneline_complex,
                 (-3. + 2. * nu1 + 2. * nu2) * (-1. + 2. * nu1 + 2. * nu2) * 4. * f * f * (1. + nu1 + nu2) / (35. * nu1 * (1. + nu1) * nu2 * (1. + nu2)), P_4_bG2);
-            TIMER_ADD(m22fill);
 
             free(f22_tmp);
             free(Xr2);
@@ -5243,7 +5140,6 @@ int nonlinear_pt_loop(
                 for (int ci_ = 0; ci_ < 26; ci_++) memcpy(_dst[ci_], _src[ci_], sz);
             }
 
-            TIMER_START(ap_spline);
             AP_SPLINE_SETUP(P_Id2d2);
             AP_SPLINE_SETUP(P_Id2G2);
             AP_SPLINE_SETUP(P_IG2G2);
@@ -5293,7 +5189,6 @@ int nonlinear_pt_loop(
                                pnlpt->error_message, pnlpt->error_message);
                 }
             }
-            TIMER_ADD(ap_spline);
 
             double Pd2d2_in = 0., Pd2G2_in = 0., PG2G2_in = 0.;
             double Pb1b2_in = 0., Pb1bG2_in = 0., Pb2_in = 0., PbG2_in = 0.;
@@ -5331,7 +5226,6 @@ int nonlinear_pt_loop(
             };
             for (int zi_ = 0; zi_ < 48; zi_++) memset(_z[zi_], 0, sizeof(double) * Nmax); }
 
-            TIMER_START(bias_ap);
             /* Precompute AP constants (reuse from RSD loop if already set) */
             double bias_ap_inv_Dr2_ = 1. / (Dratio * Dratio);
             double bias_ap_hr2_minus_inv_Dr2_ = hratio * hratio - bias_ap_inv_Dr2_;
@@ -5452,7 +5346,6 @@ int nonlinear_pt_loop(
                     }
                 }
             }
-            TIMER_ADD(bias_ap);
 
             { void *_f[] = {
                 P_Id2d2_new, P_Id2G2_new, P_IG2G2_new, P_0_b1b2_new, P_2_b1b2_new,
@@ -5469,7 +5362,6 @@ int nonlinear_pt_loop(
             };
             for (int fi_ = 0; fi_ < 53; fi_++) free(_f[fi_]); }
 
-            TIMER_START(spline_out);
             if (has_fNL) { /* fNL P12 biased tracer multipoles */
                 double *_p12b_in[] = {
                     P12_0_b1b2, P12_0_b1b2_ortho, P12_0_b1bG2, P12_0_b1bG2_ortho,
@@ -5531,7 +5423,6 @@ int nonlinear_pt_loop(
                 SPLINE_INTERP_BATCH_T(_ifg_in, _ifg_out, 3, kminnew, kmaxnew,
                     out_tmp_ + large_for_logs_big, large_for_logs_big, 0);
             }
-            TIMER_ADD(spline_out);
             free(P_IFG2_0b1_x);
             free(P_IFG2_0);
             free(P_IFG2_2);
@@ -5541,14 +5432,12 @@ int nonlinear_pt_loop(
 
         } /* end of RSD conditional expression */
 
-        TIMER_START(spline_out);
         { /* Id2d2/Id2G2/IG2G2 monopole */
             double *_id0_in[] = {P_Id2d2, P_Id2G2, P_IG2G2};
             double *_id0_out[] = {pk_Id2d2, pk_Id2G2, pk_IG2G2};
             SPLINE_INTERP_BATCH_T(_id0_in, _id0_out, 3, kminnew, kmaxnew,
                 out_tmp_ + large_for_logs_big, epsilon_for_logs + large_for_logs_big, 1);
         }
-        TIMER_ADD(spline_out);
         free(Xr2_bias);
         free(Xi2_bias);
         free(Xr2_transfer);
@@ -5606,30 +5495,6 @@ int nonlinear_pt_loop(
     free(ws_Mr); free(ws_Mi); free(ws_Y1); free(ws_Y2);
     free(ws_dot_mr); free(ws_dot_mi);
     openblas_set_num_threads(_blas_threads_saved);
-
-    clock_gettime(CLOCK_MONOTONIC, &_ts_total1);
-    double _t_total = (_ts_total1.tv_sec - _ts_total0.tv_sec)
-                    + 1e-9 * (_ts_total1.tv_nsec - _ts_total0.tv_nsec);
-    {
-        FILE *_tf = fopen("/home/groups/ophilcox/CLASS-PT/pt_timing.log", "w");
-        if (_tf) {
-            fprintf(_tf, "=== nonlinear_pt_loop timing (%.3fs total) ===\n", _t_total);
-            fprintf(_tf, "  BLAS:          %.3fs (%.0f%%)\n", _t_blas, 100.*_t_blas/_t_total);
-            fprintf(_tf, "  FFT:           %.3fs (%.0f%%)\n", _t_fft, 100.*_t_fft/_t_total);
-            fprintf(_tf, "  build_X:       %.3fs (%.0f%%)\n", _t_buildx, 100.*_t_buildx/_t_total);
-            fprintf(_tf, "  IR resum:      %.3fs (%.0f%%)\n", _t_ir, 100.*_t_ir/_t_total);
-            fprintf(_tf, "  AP spline:     %.3fs (%.0f%%)\n", _t_ap_spline, 100.*_t_ap_spline/_t_total);
-            fprintf(_tf, "  RSD AP loop:   %.3fs (%.0f%%)\n", _t_rsd_ap, 100.*_t_rsd_ap/_t_total);
-            fprintf(_tf, "  Bias AP loop:  %.3fs (%.0f%%)\n", _t_bias_ap, 100.*_t_bias_ap/_t_total);
-            fprintf(_tf, "  Spline out:    %.3fs (%.0f%%)\n", _t_spline_out, 100.*_t_spline_out/_t_total);
-            fprintf(_tf, "  M22 fill:      %.3fs (%.0f%%)\n", _t_m22fill, 100.*_t_m22fill/_t_total);
-            double _t_tagged = _t_blas + _t_fft + _t_buildx + _t_ir + _t_ap_spline
-                             + _t_rsd_ap + _t_bias_ap + _t_spline_out + _t_m22fill;
-            double _t_other = _t_total - _t_tagged;
-            fprintf(_tf, "  Other:         %.3fs (%.0f%%)\n", _t_other, 100.*_t_other/_t_total);
-            fclose(_tf);
-        }
-    }
 
     return _SUCCESS_;
 }
